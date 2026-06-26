@@ -68,6 +68,17 @@ frost measurements --station SN12345 --timeresolutions PT1H
 frost measurements --station SN12345 --format csv --out measurements.csv
 ```
 
+If an observation request fails or skips a station, check the station's coverage
+for the same period first:
+
+```bash
+frost measurements \
+  --station SN12345 \
+  --referencetime 2024-01-01/2024-01-31 \
+  --timeresolutions PT1H \
+  --format csv
+```
+
 ## Multi-station CSV workflow
 
 The tool should support requests where each station can provide different
@@ -105,3 +116,20 @@ frost observations \
   --timeresolutions PT1H \
   --dry-run
 ```
+
+For long periods, split requests into monthly batches and write the combined
+result to one CSV:
+
+```bash
+frost observations \
+  --station SN17850:wind_speed,wind_from_direction,air_temperature \
+  --station SN76914:wind_speed,wind_from_direction,air_temperature \
+  --referencetime 2026-01-01/2027-01-01 \
+  --timeresolutions PT1H \
+  --batch monthly \
+  --out frost_footprint_inputs_2026.csv
+```
+
+`--batch monthly` keeps the output as one CSV, but asks Frost for one month at a
+time. Use it with `--dry-run` first if you want to inspect every URL before the
+download starts.

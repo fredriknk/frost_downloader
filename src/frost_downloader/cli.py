@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import sys
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any, Sequence
 
 from frost_downloader.client import FrostClient
@@ -122,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="csv",
         help="Output format.",
     )
+    observations.add_argument(
+        "--batch",
+        choices=["none", "monthly"],
+        default="none",
+        help="Split the reference time range into smaller requests.",
+    )
     observations.add_argument("--out", help="Write output to a file instead of stdout.")
     observations.add_argument(
         "--dry-run",
@@ -165,29 +173,64 @@ def handle_measurements(args: argparse.Namespace, client: FrostClient) -> None:
 
 def handle_observations(args: argparse.Namespace, client: FrostClient) -> None:
     station_requests = parse_station_requests(args.station)
+    reference_times = batched_reference_times(args.referencetime, args.batch)
 
     if args.dry_run:
-        for station_request in station_requests:
-            print(
-                client.build_url(
-                    "observations/v0",
-                    observation_params(args, station_request),
+        for reference_time in reference_times:
+            for station_request in station_requests:
+                print(
+                    client.build_url(
+                        "observations/v0",
+                        observation_params(args, station_request, reference_time),
+                    )
                 )
-            )
         return
 
     rows: list[dict[str, Any]] = []
     raw_payloads: list[dict[str, Any]] = []
-    for station_request in station_requests:
-        payload = client.get_observations(**observation_params(args, station_request))
-        raw_payloads.append(payload)
-        rows.extend(flatten_observations(payload))
+    warnings: list[str] = []
+    for reference_time in reference_times:
+        for station_request in station_requests:
+            try:
+                payload = client.get_observations(
+                    **observation_params(args, station_request, reference_time)
+                )
+                raw_payloads.append(payload)
+                rows.extend(flatten_observations(payload))
+            except FrostError as exc:
+                if len(station_request.elements) == 1:
+                    warnings.append(
+                        f"{station_request.source_id}:{station_request.elements[0]} "
+                        f"skipped for {reference_time} ({format_frost_error(exc)})."
+                    )
+                    continue
+                warnings.append(
+                    f"{station_request.source_id}: combined request failed for "
+                    f"{reference_time} ({format_frost_error(exc)}); retrying one "
+                    "element at a time."
+                )
+                for element in station_request.elements:
+                    single_request = StationRequest(station_request.source_id, [element])
+                    try:
+                        payload = client.get_observations(
+                            **observation_params(args, single_request, reference_time)
+                        )
+                        raw_payloads.append(payload)
+                        rows.extend(flatten_observations(payload))
+                    except FrostError as single_exc:
+                        warnings.append(
+                            f"{station_request.source_id}:{element} skipped for "
+                            f"{reference_time} ({format_frost_error(single_exc)})."
+                        )
 
     if args.format == "json":
         _write_payload(raw_payloads, args.out, write_json)
     else:
         destination = args.out or sys.stdout
-        write_csv(rows, OBSERVATION_FIELDS, destination)
+        write_csv(dedupe_rows(rows), OBSERVATION_FIELDS, destination)
+
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
 
 
 def parse_station_requests(values: Sequence[str]) -> list[StationRequest]:
@@ -211,17 +254,83 @@ def parse_station_requests(values: Sequence[str]) -> list[StationRequest]:
 def observation_params(
     args: argparse.Namespace,
     station_request: StationRequest,
+    referencetime: str | None = None,
 ) -> dict[str, Any]:
     return {
         "sources": station_request.source_id,
         "elements": station_request.elements,
-        "referencetime": args.referencetime,
+        "referencetime": referencetime or args.referencetime,
         "timeoffsets": args.timeoffsets,
         "levels": args.levels,
         "timeresolutions": args.timeresolutions,
         "timeseriesids": args.timeseriesids,
         "qualities": args.qualities,
     }
+
+
+def batched_reference_times(referencetime: str, batch: str) -> list[str]:
+    if batch == "none":
+        return [referencetime]
+    if batch != "monthly":
+        raise ValueError(f"Unsupported batch mode: {batch}")
+
+    start_text, end_text = parse_referencetime_range(referencetime)
+    start = parse_iso_boundary(start_text)
+    end = parse_iso_boundary(end_text)
+    if type(start) is not type(end):
+        raise ValueError("Batched referencetime must use matching date formats.")
+    if start >= end:
+        raise ValueError("Batched referencetime start must be before end.")
+
+    chunks: list[str] = []
+    cursor = start
+    while cursor < end:
+        next_boundary = min(add_month(cursor), end)
+        chunks.append(f"{format_iso_boundary(cursor)}/{format_iso_boundary(next_boundary)}")
+        cursor = next_boundary
+    return chunks
+
+
+def parse_referencetime_range(referencetime: str) -> tuple[str, str]:
+    parts = referencetime.split("/", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError("--batch requires an explicit start/end referencetime range.")
+    if referencetime == "latest":
+        raise ValueError("--batch cannot be used with referencetime=latest.")
+    return parts[0], parts[1]
+
+
+def parse_iso_boundary(value: str) -> date | datetime:
+    if "T" not in value:
+        return date.fromisoformat(value)
+    normalized = value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else "")
+    return datetime.fromisoformat(normalized)
+
+
+def format_iso_boundary(value: date | datetime) -> str:
+    if isinstance(value, datetime):
+        text = value.isoformat()
+        return text.replace("+00:00", "Z")
+    return value.isoformat()
+
+
+def add_month(value: date | datetime) -> date | datetime:
+    year = value.year + (1 if value.month == 12 else 0)
+    month = 1 if value.month == 12 else value.month + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def dedupe_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[Any, ...]] = set()
+    unique_rows: list[dict[str, Any]] = []
+    for row in rows:
+        key = tuple(row.get(field) for field in OBSERVATION_FIELDS)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_rows.append(row)
+    return unique_rows
 
 
 def format_measurements_text(
@@ -263,6 +372,11 @@ def format_measurements_text(
             lines.append("  no measurements found")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def format_frost_error(error: FrostError) -> str:
+    prefix = f"HTTP {error.status_code}: " if error.status_code else ""
+    return f"{prefix}{error}"
 
 
 def _write_payload(payload: Any, out: str | None, writer: Any) -> None:

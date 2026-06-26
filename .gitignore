@@ -222,3 +222,4 @@ __marimo__/
 #user
 .env
 output_folder/
+*.csv

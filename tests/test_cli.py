@@ -5,10 +5,14 @@ import unittest
 
 from frost_downloader.cli import (
     StationRequest,
+    batched_reference_times,
+    dedupe_rows,
+    format_frost_error,
     format_measurements_text,
     observation_params,
     parse_station_requests,
 )
+from frost_downloader.errors import FrostError
 
 
 class CliTests(unittest.TestCase):
@@ -55,6 +59,24 @@ class CliTests(unittest.TestCase):
             },
         )
 
+    def test_observation_params_accepts_reference_time_override(self) -> None:
+        args = argparse.Namespace(
+            referencetime="2024-01-01/2024-12-31",
+            timeoffsets="default",
+            levels="default",
+            timeresolutions="PT1H",
+            timeseriesids=None,
+            qualities="0,1,2,3,4",
+        )
+
+        result = observation_params(
+            args,
+            StationRequest("SN12345", ["wind_speed"]),
+            "2024-02-01/2024-03-01",
+        )
+
+        self.assertEqual(result["referencetime"], "2024-02-01/2024-03-01")
+
     def test_format_measurements_text_groups_by_station(self) -> None:
         text = format_measurements_text(
             [
@@ -92,6 +114,49 @@ class CliTests(unittest.TestCase):
 
         self.assertIn("SN12345:0\n  wind_speed (PT0H PT1H)", text)
         self.assertNotIn("SN12345\n  no measurements found", text)
+
+    def test_format_frost_error_includes_status_code(self) -> None:
+        error = FrostError("No data", status_code=412)
+
+        self.assertEqual(format_frost_error(error), "HTTP 412: No data")
+
+    def test_batched_reference_times_monthly(self) -> None:
+        result = batched_reference_times("2026-01-01/2026-04-01", "monthly")
+
+        self.assertEqual(
+            result,
+            [
+                "2026-01-01/2026-02-01",
+                "2026-02-01/2026-03-01",
+                "2026-03-01/2026-04-01",
+            ],
+        )
+
+    def test_batched_reference_times_monthly_keeps_partial_final_month(self) -> None:
+        result = batched_reference_times("2026-01-15/2026-03-10", "monthly")
+
+        self.assertEqual(
+            result,
+            [
+                "2026-01-15/2026-02-15",
+                "2026-02-15/2026-03-10",
+            ],
+        )
+
+    def test_dedupe_rows_removes_duplicate_observations(self) -> None:
+        row = {
+            "source_id": "SN12345",
+            "reference_time": "2026-01-01T00:00:00.000Z",
+            "element_id": "wind_speed",
+            "value": 2.1,
+            "unit": "m/s",
+            "quality_code": 0,
+            "time_offset": "PT0H",
+            "time_resolution": "PT1H",
+            "level": "height_above_ground 10 m",
+        }
+
+        self.assertEqual(dedupe_rows([row, dict(row)]), [row])
 
 
 if __name__ == "__main__":

@@ -111,10 +111,20 @@ class FrostClient:
         }
 
     def _http_error(self, exc: HTTPError) -> FrostError:
+        raw: str | None = None
         try:
             raw = exc.read().decode("utf-8")
             payload = json.loads(raw)
-            message = payload.get("error", {}).get("message") or payload.get("message")
+            error = payload.get("error")
+            if isinstance(error, dict):
+                message = (
+                    error.get("message")
+                    or error.get("reason")
+                    or error.get("description")
+                    or error.get("code")
+                )
+            else:
+                message = payload.get("message") or payload.get("reason")
         except Exception:
             message = None
 
@@ -123,7 +133,7 @@ class FrostClient:
         elif not message:
             message = f"HTTP {exc.code} from Frost"
 
-        return FrostError(message)
+        return FrostError(str(message), status_code=exc.code, details=raw)
 
 
 def _clean_params(params: dict[str, Any]) -> dict[str, str]:
