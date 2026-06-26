@@ -9,8 +9,10 @@ from frost_downloader.cli import (
     dedupe_rows,
     format_frost_error,
     format_measurements_text,
+    missing_observation_warnings,
     observation_params,
     parse_station_requests,
+    source_matches_request,
 )
 from frost_downloader.errors import FrostError
 
@@ -157,6 +159,42 @@ class CliTests(unittest.TestCase):
         }
 
         self.assertEqual(dedupe_rows([row, dict(row)]), [row])
+
+    def test_missing_observation_warnings_reports_successful_subset_response(self) -> None:
+        warnings = missing_observation_warnings(
+            StationRequest("SN12345", ["wind_speed", "air_temperature"]),
+            "2026-01-01/2026-02-01",
+            [
+                {
+                    "source_id": "SN12345:0",
+                    "element_id": "air_temperature",
+                }
+            ],
+        )
+
+        self.assertEqual(
+            warnings,
+            [
+                "SN12345:wind_speed returned no rows for 2026-01-01/2026-02-01."
+            ],
+        )
+
+    def test_missing_observation_warnings_reports_empty_response(self) -> None:
+        warnings = missing_observation_warnings(
+            StationRequest("SN12345", ["wind_speed"]),
+            "2026-01-01/2026-02-01",
+            [],
+        )
+
+        self.assertEqual(
+            warnings,
+            ["SN12345: no rows returned for 2026-01-01/2026-02-01 (wind_speed)."],
+        )
+
+    def test_source_matches_request_allows_main_sensor_suffix(self) -> None:
+        self.assertTrue(source_matches_request("SN12345:0", "SN12345"))
+        self.assertTrue(source_matches_request("SN12345", "SN12345"))
+        self.assertFalse(source_matches_request("SN123456:0", "SN12345"))
 
 
 if __name__ == "__main__":

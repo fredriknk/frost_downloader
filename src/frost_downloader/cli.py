@@ -196,7 +196,15 @@ def handle_observations(args: argparse.Namespace, client: FrostClient) -> None:
                     **observation_params(args, station_request, reference_time)
                 )
                 raw_payloads.append(payload)
-                rows.extend(flatten_observations(payload))
+                payload_rows = flatten_observations(payload)
+                rows.extend(payload_rows)
+                warnings.extend(
+                    missing_observation_warnings(
+                        station_request,
+                        reference_time,
+                        payload_rows,
+                    )
+                )
             except FrostError as exc:
                 if len(station_request.elements) == 1:
                     warnings.append(
@@ -216,7 +224,15 @@ def handle_observations(args: argparse.Namespace, client: FrostClient) -> None:
                             **observation_params(args, single_request, reference_time)
                         )
                         raw_payloads.append(payload)
-                        rows.extend(flatten_observations(payload))
+                        payload_rows = flatten_observations(payload)
+                        rows.extend(payload_rows)
+                        warnings.extend(
+                            missing_observation_warnings(
+                                single_request,
+                                reference_time,
+                                payload_rows,
+                            )
+                        )
                     except FrostError as single_exc:
                         warnings.append(
                             f"{station_request.source_id}:{element} skipped for "
@@ -331,6 +347,39 @@ def dedupe_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         seen.add(key)
         unique_rows.append(row)
     return unique_rows
+
+
+def missing_observation_warnings(
+    station_request: StationRequest,
+    reference_time: str,
+    rows: Sequence[dict[str, Any]],
+) -> list[str]:
+    if not rows:
+        elements = ", ".join(station_request.elements)
+        return [
+            f"{station_request.source_id}: no rows returned for {reference_time} "
+            f"({elements})."
+        ]
+
+    returned_elements = {
+        str(row.get("element_id"))
+        for row in rows
+        if source_matches_request(str(row.get("source_id") or ""), station_request.source_id)
+    }
+    missing_elements = [
+        element for element in station_request.elements if element not in returned_elements
+    ]
+
+    return [
+        f"{station_request.source_id}:{element} returned no rows for {reference_time}."
+        for element in missing_elements
+    ]
+
+
+def source_matches_request(returned_source: str, requested_source: str) -> bool:
+    return returned_source == requested_source or returned_source.startswith(
+        f"{requested_source}:"
+    )
 
 
 def format_measurements_text(
