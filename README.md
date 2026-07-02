@@ -18,7 +18,7 @@ Install the package locally:
 python -m pip install -e .
 ```
 
-You can also run it without installing by setting `PYTHONPATH=src` and using
+You can also run it without installing by setting `$env:PYTHONPATH = "src"` and using
 `python -m frost_downloader`.
 
 ## Current scope
